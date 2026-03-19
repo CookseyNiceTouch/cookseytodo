@@ -75,6 +75,8 @@ You should get an MCP protocol response (or a 405 – that's fine, it confirms t
 
 ## Connect to Claude
 
+Each user supplies their own Trello credentials via request headers. This means multiple people can share one deployed server instance while accessing their own boards.
+
 ### Claude Desktop
 
 Edit your `claude_desktop_config.json`:
@@ -82,23 +84,30 @@ Edit your `claude_desktop_config.json`:
 - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 
-Add the server:
+Add the server with your personal Trello credentials:
 
 ```json
 {
   "mcpServers": {
     "trello": {
-      "url": "https://<your-app>.sevalla.run/mcp"
+      "url": "https://<your-app>.sevalla.app/mcp",
+      "headers": {
+        "X-Trello-Key": "your-api-key",
+        "X-Trello-Token": "your-token",
+        "X-Trello-Board": "your-board-id"
+      }
     }
   }
 }
 ```
 
+Each person who uses the server puts their own values in their own config file -- no credentials are stored on the server.
+
 Restart Claude Desktop. You should see the Trello tools available.
 
 ### Claude API
 
-Use the MCP connector with the beta header `mcp-client-2025-11-20` and point it at your server URL.
+Use the MCP connector with the beta header `mcp-client-2025-11-20`, point it at your server URL, and include the three `X-Trello-*` headers in your connector configuration.
 
 ## Available Tools
 

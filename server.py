@@ -1,16 +1,61 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import os
+from typing import Any
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
 
 from trello_client import TrelloClient
 
-TRELLO_API_KEY = os.environ.get("TRELLO_API_KEY", "")
-TRELLO_TOKEN = os.environ.get("TRELLO_TOKEN", "")
-TRELLO_BOARD_ID = os.environ.get("TRELLO_BOARD_ID", "")
+# Env var fallbacks (used for local single-user dev; headers take priority)
+_ENV_KEY = os.environ.get("TRELLO_API_KEY", "")
+_ENV_TOKEN = os.environ.get("TRELLO_TOKEN", "")
+_ENV_BOARD = os.environ.get("TRELLO_BOARD_ID", "")
 PORT = int(os.environ.get("PORT", "8000"))
+
+# Per-request context vars populated by TrelloHeaderMiddleware
+_ctx_key: contextvars.ContextVar[str] = contextvars.ContextVar("trello_key", default=_ENV_KEY)
+_ctx_token: contextvars.ContextVar[str] = contextvars.ContextVar("trello_token", default=_ENV_TOKEN)
+_ctx_board: contextvars.ContextVar[str] = contextvars.ContextVar("trello_board", default=_ENV_BOARD)
+
+
+class TrelloHeaderMiddleware:
+    """ASGI middleware that reads per-user Trello credentials from request headers.
+
+    Header names:
+        X-Trello-Key   -- Trello API key
+        X-Trello-Token -- Trello user token
+        X-Trello-Board -- Trello board ID
+
+    Falls back to TRELLO_API_KEY / TRELLO_TOKEN / TRELLO_BOARD_ID env vars
+    when headers are absent (convenient for local single-user use).
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket"):
+            raw_headers = {k.lower(): v for k, v in scope.get("headers", [])}
+            key = raw_headers.get(b"x-trello-key", b"").decode() or _ENV_KEY
+            token = raw_headers.get(b"x-trello-token", b"").decode() or _ENV_TOKEN
+            board = raw_headers.get(b"x-trello-board", b"").decode() or _ENV_BOARD
+
+            t_key = _ctx_key.set(key)
+            t_token = _ctx_token.set(token)
+            t_board = _ctx_board.set(board)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                _ctx_key.reset(t_key)
+                _ctx_token.reset(t_token)
+                _ctx_board.reset(t_board)
+        else:
+            await self.app(scope, receive, send)
+
 
 mcp = FastMCP(
     "Trello Board MCP",
@@ -24,18 +69,19 @@ mcp = FastMCP(
     port=PORT,
 )
 
-_client: TrelloClient | None = None
-
 
 def _get_client() -> TrelloClient:
-    global _client
-    if _client is None:
-        if not all([TRELLO_API_KEY, TRELLO_TOKEN, TRELLO_BOARD_ID]):
-            raise RuntimeError(
-                "TRELLO_API_KEY, TRELLO_TOKEN, and TRELLO_BOARD_ID must be set"
-            )
-        _client = TrelloClient(TRELLO_API_KEY, TRELLO_TOKEN, TRELLO_BOARD_ID)
-    return _client
+    """Return a TrelloClient built from the current request's credentials."""
+    key = _ctx_key.get()
+    token = _ctx_token.get()
+    board = _ctx_board.get()
+    if not all([key, token, board]):
+        raise RuntimeError(
+            "Trello credentials missing. Provide X-Trello-Key, X-Trello-Token, "
+            "and X-Trello-Board request headers, or set TRELLO_API_KEY, "
+            "TRELLO_TOKEN, and TRELLO_BOARD_ID environment variables."
+        )
+    return TrelloClient(key, token, board)
 
 
 def _fmt(obj: dict | list | str) -> str:
@@ -318,4 +364,6 @@ async def update_checklist_item(
 # =============================================================================
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    app = mcp.streamable_http_app()
+    app = TrelloHeaderMiddleware(app)
+    uvicorn.run(app, host="0.0.0.0", port=PORT)
