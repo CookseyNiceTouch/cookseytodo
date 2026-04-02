@@ -1,13 +1,13 @@
 # Trello MCP Server
 
-An MCP (Model Context Protocol) server that exposes a single Trello board to AI assistants like Claude. Deploy it to [Sevalla](https://www.sevalla.com/) (or any host that runs Python) and connect Claude to read and edit your board.
+An MCP (Model Context Protocol) server that exposes Trello boards to AI assistants like Claude. Deploy it once to [Sevalla](https://www.sevalla.com/) (or any host that runs Python) and give each user/board their own URL.
 
 ## Features
 
 - **Read** – board info, lists, cards, labels, checklists, comments, search
 - **Write** – create/update/move/archive/delete cards, manage lists, checklists, labels, and comments
 - Served over **Streamable HTTP** so it works as a remote MCP server
-- Single-board scope configured via environment variable
+- **Multi-user / multi-board** – each user gets a unique URL (`/b/{slug}/mcp`) with their own Trello credentials
 
 ## Prerequisites
 
@@ -60,54 +60,62 @@ You should get an MCP protocol response (or a 405 – that's fine, it confirms t
 
 | Variable          | Required | Description                                    |
 | ----------------- | -------- | ---------------------------------------------- |
-| `TRELLO_API_KEY`  | Yes      | Trello Power-Up API key                        |
-| `TRELLO_TOKEN`    | Yes      | Trello user token (read/write access)          |
-| `TRELLO_BOARD_ID` | Yes      | ID of the board this server operates on        |
+| `TRELLO_USERS`    | No*      | JSON mapping of slug to credentials (see below) |
+| `TRELLO_API_KEY`  | No*      | Single-user fallback: Trello API key           |
+| `TRELLO_TOKEN`    | No*      | Single-user fallback: Trello user token        |
+| `TRELLO_BOARD_ID` | No*      | Single-user fallback: board ID                 |
 | `PORT`            | No       | HTTP port (default `8000`; Sevalla injects this) |
+
+\* Set **either** `TRELLO_USERS` (multi-user) **or** the three single-user env vars. If both are set, slug URLs use `TRELLO_USERS` and `/mcp` uses the single-user vars.
+
+### `TRELLO_USERS` format
+
+A single JSON string where each key is a URL slug and each value contains the Trello credentials for that user/board:
+
+```json
+{
+  "matt-work": { "key": "abc123", "token": "tok_abc", "board": "board_id_1" },
+  "matt-home": { "key": "abc123", "token": "tok_abc", "board": "board_id_2" },
+  "wife":      { "key": "def456", "token": "tok_def", "board": "board_id_3" }
+}
+```
+
+The same API key/token can be reused across slugs (for multiple boards on one account), or different credentials entirely (for different Trello accounts).
 
 ## Deploy to Sevalla
 
 1. Push this repo to GitHub.
 2. In the [Sevalla dashboard](https://app.sevalla.com/), create a new **Application** and connect your GitHub repo.
-3. Set the three required environment variables (`TRELLO_API_KEY`, `TRELLO_TOKEN`, `TRELLO_BOARD_ID`). Sevalla injects `PORT` automatically.
+3. Set the `TRELLO_USERS` environment variable with your JSON config. Sevalla injects `PORT` automatically.
 4. Sevalla detects the `Procfile` and runs `web: python server.py`.
-5. Once deployed, your server is live at `https://<your-app>.sevalla.run/mcp`.
+5. Once deployed, each user's MCP endpoint is live at `https://<your-app>.sevalla.app/b/{slug}/mcp`.
 
 ## Connect to Claude
 
-Each user supplies their own Trello credentials via request headers. This means multiple people can share one deployed server instance while accessing their own boards.
+Each user/board combo gets its own URL. No custom headers or JSON config files needed -- just a URL.
 
-### Claude Desktop
+### Claude Desktop / URL connector
 
-Edit your `claude_desktop_config.json`:
+Add the server as a remote MCP connection using the URL for your slug:
 
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
-- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-
-Add the server with your personal Trello credentials:
-
-```json
-{
-  "mcpServers": {
-    "trello": {
-      "url": "https://<your-app>.sevalla.app/mcp",
-      "headers": {
-        "X-Trello-Key": "your-api-key",
-        "X-Trello-Token": "your-token",
-        "X-Trello-Board": "your-board-id"
-      }
-    }
-  }
-}
+```
+https://<your-app>.sevalla.app/b/matt-work/mcp
 ```
 
-Each person who uses the server puts their own values in their own config file -- no credentials are stored on the server.
+For multiple boards, add multiple connections:
 
-Restart Claude Desktop. You should see the Trello tools available.
+```
+https://<your-app>.sevalla.app/b/matt-work/mcp
+https://<your-app>.sevalla.app/b/matt-home/mcp
+```
 
-### Claude API
+### Single-user fallback
 
-Use the MCP connector with the beta header `mcp-client-2025-11-20`, point it at your server URL, and include the three `X-Trello-*` headers in your connector configuration.
+If `TRELLO_USERS` is not set and you have the three single-user env vars configured, the original `/mcp` endpoint still works:
+
+```
+https://<your-app>.sevalla.app/mcp
+```
 
 ## Available Tools
 
